@@ -192,7 +192,7 @@ const copyOrders = workflow("copy_orders", async ctx =>
 ```
 
 Each input has a `schema`, including when empty. Each part is a complete
-Arrow IPC stream of at most 8 MiB, verified against the listed length and
+nonempty Arrow IPC stream of at most 8 MiB, verified against the listed length and
 SHA-256 before the iterator yields it. Use your Arrow library to produce
 schema-compatible streams. Keep bytes within the step. Await each write
 and propagate errors. For row counts use a decimal string, bigint or safe

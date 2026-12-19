@@ -140,7 +140,9 @@ function partAt(input: unknown, ordinal: number): LakePart {
   const p = object(input, "bytes digest ordinal rows")
   const bytes = count(p.bytes)
   requireLake(p.ordinal === ordinal && ordinal >= 0 && ordinal < maxParts && Number(bytes) > 0 && Number(bytes) <= maxBytes)
-  return { bytes, digest: text(p.digest, digest), ordinal, rows: count(p.rows) }
+  const rows = count(p.rows)
+  requireLake(BigInt(rows) > 0n && BigInt(rows) <= BigInt(bytes) * 8n)
+  return { bytes, digest: text(p.digest, digest), ordinal, rows }
 }
 
 /** Compute the canonical digest over the whole ordered output, including an empty part list. */
@@ -393,7 +395,7 @@ export class LakeClient {
         if (typeof value === "number") number(value, 0, Number.MAX_SAFE_INTEGER)
         requireLake(typeof value === "bigint" || typeof value === "number" || typeof value === "string")
         const n = count(String(value))
-        requireLake(rows + BigInt(n) <= maxRows)
+        requireLake(BigInt(n) > 0n && BigInt(n) <= BigInt(data.byteLength) * 8n && rows + BigInt(n) <= maxRows)
         const body = new Uint8Array(data)
         const part = { ordinal: index, rows: n, bytes: String(body.byteLength), digest: await sha(body) }
         if (index < parts.length) requireLake(matches(part, parts[index]!))

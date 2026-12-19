@@ -235,3 +235,8 @@ test("the writer refuses an inconsistent seal or a changed acknowledged prefix",
   const over = new LakeClient(transform, options(async () => page()))
   await expect((await over.resumeOutput()).writePart(new Uint8Array((8 << 20) + 1), 1)).rejects.toThrow()
 })
+
+test("an empty output has no parts and part rows cannot exceed eight times its byte length", async () => {
+  for (const rows of ["0", "25"])
+    await expect(lakeManifestDigest(multi.schema, [{ ...multi.parts[0]!, rows }])).rejects.toThrow()
+})
