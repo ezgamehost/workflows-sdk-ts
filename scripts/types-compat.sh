@@ -14,7 +14,7 @@ cat > package.json <<JSON
 { "name": "consumer", "private": true, "type": "module" }
 JSON
 cat > consumer.ts <<'TS'
-import { Client, NonRetriableError, serve, workflow, type Run, type Workflow } from "@ezghcloud/workflows"
+import { Client, NonRetriableError, serve, workflow, transformLake, type LakeSealed, type Run, type Workflow } from "@ezghcloud/workflows"
 import { decodeSecret, sign, verify, type Invocation } from "@ezghcloud/workflows/protocol"
 const wf: Workflow<{ n: number }, number> = workflow("w", async ({ input, step }) => (await step.run("s", ({ signal }) => (signal.aborted ? 0 : (input as { n: number }).n))) as number)
 export const handler: (req: Request) => Promise<Response> = serve({ workflows: [wf], signingSecrets: [undefined] })
@@ -25,6 +25,14 @@ export const client = new Client({ apiKey: "k", organizationId: "o", projectId: 
 export const run: Promise<Run> = client.get("r")
 export type I = Invocation
 export const e = new NonRetriableError("x")
+export const transform: Workflow<unknown, LakeSealed> = workflow("copy", async ctx =>
+  transformLake(ctx, "copy", { apiKey: "bot" }, async (client, writer) => {
+    for await (const { data, part } of await client.openInput("clean")) {
+      const bytes: Uint8Array = data
+      await writer.writePart(bytes, part.rows)
+    }
+  })
+)
 TS
 npm install --silent --no-audit --no-fund "$tarball" >/dev/null
 for v in "${@:-5.4.5 5.6.3}"; do

@@ -160,6 +160,52 @@ const order = workflow("order", async ({ input, step }) => {
 `client.send(queueId, messages, { idempotencyKey? })` works outside workflows too (without a key,
 each call gets a random one, kept across its resends).
 
+## Lake pipeline steps (unreleased)
+
+`parseLakeInput(ctx.input)` validates the application input. Before a gate
+or delivery uses application privileges, check
+`await lakeMatchesRun(ctx.input, ctx.run.id)`. A gate applies your approver
+policy, then returns `decideLake(ctx.input, "approve")` or
+`decideLake(ctx.input, "reject")`. The result includes the review ID and
+digest. For an after-publication action, deduplicate the external effect by
+`delivery.deliveryId` before returning `acknowledgeLake(ctx.input)`. A new
+run may retry that delivery. The optional `pipelineId` and `pipelineRunId`
+on a Workflow run link to Lake for callers with access.
+
+The transform helper verifies the derived run ID automatically. Supply the
+assigned workload bot's own key with `lake.pipelines.readStepInput` and
+`lake.pipelines.writeStepOutput` on the pipeline. The API defaults to
+`https://lake.ezghcloud.com`. An identity transform with matching schemas
+can copy whole Arrow IPC streams.
+
+```ts
+import { transformLake, workflow } from "@ezghcloud/workflows"
+
+const copyOrders = workflow("copy_orders", async ctx =>
+  transformLake(ctx, "copy", { apiKey: workloadBotKey }, async (lake, output) => {
+    const input = await lake.openInput("clean")
+    for await (const { part, data } of input) {
+      await output.writePart(data, part.rows)
+    }
+  }),
+)
+```
+
+Each input has a `schema`, including when empty. Each part is a complete
+Arrow IPC stream of at most 8 MiB, verified against the listed length and
+SHA-256 before the iterator yields it. Use your Arrow library to produce
+schema-compatible streams. Keep bytes within the step. Await each write
+and propagate errors. For row counts use a decimal string, bigint or safe
+integer. At most 8,192 parts are accepted.
+
+The step journals only the sealed artifact ID and manifest digest. Writing
+no parts seals zero rows with the assigned schema. Retry by reproducing
+the same parts in order from zero. Previously acknowledged parts and any
+prior seal must match. For use outside a workflow, `new LakeClient(input,
+{ apiKey })` exposes `openInput` and `resumeOutput`. Discard a failed writer
+and resume from the service before calling `writePart` and `seal`. Lake
+separately validates Arrow data, current permissions and workflow completion.
+
 ## Waiting for a message
 
 `step.waitForMessage(name, { queueId, key, timeoutSeconds })` suspends the run until a message

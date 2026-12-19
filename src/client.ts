@@ -10,6 +10,8 @@ export interface RunStep {
   error: WireError | null
 }
 export interface Run {
+  // Present on a Lake dispatch when the viewer has access to the pipeline.
+  pipelineId?: string | null; pipelineRunId?: string | null
   id: string; runKey: string | null; appId: string; workflow: string; status: RunStatus; attempt: number
   error: WireError | null; causeStepId: string | null
   steps: RunStep[]
