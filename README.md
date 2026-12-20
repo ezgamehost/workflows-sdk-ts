@@ -160,7 +160,7 @@ const order = workflow("order", async ({ input, step }) => {
 `client.send(queueId, messages, { idempotencyKey? })` works outside workflows too (without a key,
 each call gets a random one, kept across its resends).
 
-## Lake pipeline steps (unreleased)
+## Lake pipeline steps
 
 `parseLakeInput(ctx.input)` validates the application input. Before a gate
 or delivery uses application privileges, check
