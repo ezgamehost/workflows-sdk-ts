@@ -534,7 +534,7 @@ job `e2e` runs it with the same secret rule. Against a slow shared database, set
 `E2E_TIME_SCALE` (for example `3`) to stretch every wait; no check changes.
 
 Verified end to end against workflows-stack f717543: the CI job e2e ran the full suite.
-Conformance passes all 74 scenarios at workflows-stack 17faa9e, push and pull.
+Conformance passes all 74 scenarios at workflows-stack 0b7dbdf, push and pull.
 
 `test/vectors` is a verbatim copy of workflows-stack's `protocol/vectors` at the commit in
 `.workflows-stack-rev`; refresh it with `scripts/sync-vectors.sh <workflows-stack checkout> [<commit>]`.
