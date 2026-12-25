@@ -9,7 +9,7 @@ set -euo pipefail
 stack=$(cd "${1:?usage: scripts/e2e.sh <workflows-stack checkout>}" && pwd)
 root=$(pwd)
 mkdir -p .bin
-(cd "$stack" && go build -o "$root/.bin/workflows-stack" ./cmd/workflows-stack && go build -o "$root/.bin/workflows-conformance" ./cmd/workflows-conformance)
+(cd "$stack" && go build -o "$root/.bin/" ./cmd/workflows-stack ./cmd/workflows-conformance)
 
 export E2E_API_KEY=ezgh_E2Etestkey000000000000000000000000000000
 export E2E_ORG=0199a3c2-5b1e-7d40-9f3a-2c8e6b1d4f70 E2E_PROJECT=0199a3c2-6c2f-7e51-8a4b-3d9f7c2e5a81

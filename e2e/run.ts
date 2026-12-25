@@ -38,6 +38,9 @@ const synced = await client.sync(appId)
 check(synced.syncStatus === "synced" && synced.workflows.length === 12 && synced.deployment === "e2e" && synced.sdk?.name === "@ezghcloud/workflows", "sync records the app's workflows", synced)
 console.log("ok   sync")
 
+// Created first and checked last: the other checks run while it waits for its minute.
+const sched = await client.createSchedule({ appId, workflow: "e2e-scheduled", name: `e2e-${Date.now()}`, cron: "* * * * *", timeZone: "UTC" })
+
 const complete = await until((await client.start(appId, "e2e-complete")).id, terminal)
 check(complete.status === "completed" && JSON.stringify(await client.output(complete.id)) === '{"sum":3}', "e2e-complete completes", complete)
 console.log("ok   completion")
@@ -143,7 +146,6 @@ check(pulledRun.status === "completed" && (await client.output(pulledRun.id)) ==
 console.log("ok   pull worker")
 
 // Schedule: every minute; the first firing starts a run whose ID derives from the scheduled time.
-const sched = await client.createSchedule({ appId, workflow: "e2e-scheduled", name: `e2e-${Date.now()}`, cron: "* * * * *", timeZone: "UTC" })
 let fired = sched
 for (const end = Date.now() + 90_000 * scale; fired.lastScheduledTime === null; await sleepMs(1000)) {
   fired = await client.getSchedule(sched.id)
