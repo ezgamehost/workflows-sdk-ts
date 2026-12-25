@@ -311,6 +311,12 @@ export class Client {
     }
     return cancelled
   }
+  // sendMessage sends a running run a message, which its code takes with step.receive(name). name:
+  // ^[A-Za-z0-9_.-]{1,64}$. body: JSON, at most 32 KiB. With an idempotencyKey, sending again is the
+  // same message. 409 run_not_running once the run is cancelling or over, inbox_full at 100 unread.
+  sendMessage(runId: string, name: string, body: unknown, opts: { idempotencyKey?: string } = {}): Promise<{ id: string; name: string; sentAt: string }> {
+    return this.call("POST", `/runs/${id(runId)}/messages`, { name, body: body === undefined ? null : body }, opts.idempotencyKey)
+  }
   // retry a failed run from its failed step; completed steps aren't run again.
   retry(runId: string): Promise<Run> { return this.call("POST", `/runs/${id(runId)}/retry`, {}) }
   // The run's output (workflows.runs.getPayload); 409 run_not_completed until it completes.

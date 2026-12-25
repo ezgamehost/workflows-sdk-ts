@@ -269,6 +269,29 @@ Parallel steps, callbacks and child workflows need a workflows-stack serving pro
 invocation at protocol 1.0 runs steps one after another, and `createCallback` and `invoke` fail
 the run with `NonRetriableError`.
 
+## Sending messages to a run
+
+`client.sendMessage(runId, name, body)` sends a running run a message, and the workflow picks up
+what has arrived with `step.receive(name)`, say between the steps of a long investigation:
+
+```ts
+// in the workflow
+for (const { body } of await step.receive<{ text: string }>("instructions")) notes.push(body.text)
+
+// anywhere else
+await client.sendMessage(run.id, "instructions", { text: "Look at the last deploy" }, { idempotencyKey: slackEventId })
+```
+
+- **`step.receive(name)`** returns at once with the unread messages of that name, oldest first, as
+  `[{ id, body, sentAt }]`, or `[]`. It takes at most 1 MiB; the rest stays for the next call. The
+  messages are recorded, so each is received once and replays return the same ones. Every call
+  counts as one of the run's steps.
+- **Sending** doesn't wake a run that's sleeping or waiting: it reads the message at its next
+  `receive`. To wait for an answer, use a [callback](#callbacks).
+- `name` matches `^[A-Za-z0-9_.-]{1,64}$` and `body` is JSON of at most 32 KiB. With an
+  `idempotencyKey`, sending again is the same message. A run that's cancelling or over answers `409
+  run_not_running`, and one with 100 unread messages `409 inbox_full`.
+
 ## Changing a workflow's code
 
 A run replays through your latest code, so adding, removing or reordering steps can break runs
@@ -380,7 +403,7 @@ followed: a 3xx is a `WorkflowsApiError` with code `redirect`.
 
 | Methods | Credential |
 | --- | --- |
-| `start`, `get`, `listRuns`, `cancel`, `cancelAll`, `retry`, `output`, `input`, `stepOutput`, `events` | an EZGH API key with the `workflows.runs.*` actions it uses, or an EZGH SSO token with the `workflows:runs` scope |
+| `start`, `get`, `listRuns`, `cancel`, `cancelAll`, `sendMessage`, `retry`, `output`, `input`, `stepOutput`, `events` | an EZGH API key with the `workflows.runs.*` actions it uses, or an EZGH SSO token with the `workflows:runs` scope |
 | `completeCallback` | `workflows.callbacks.complete`, which the `workflows:runs` scope includes |
 | `createApp`, `getApp`, `sync`, `rotateSecret` | an EZGH API key with the `workflows.apps.*` actions it uses |
 | `createSchedule`, `getSchedule`, `listSchedules`, `updateSchedule`, `pauseSchedule`, `resumeSchedule`, `deleteSchedule`, `triggerSchedule` | an EZGH API key with the `workflows.schedules.*` actions it uses (create, update of the workflow, resume and trigger also need `workflows.runs.start` on the workflow) |
@@ -477,7 +500,7 @@ fall-back to the node's instance credentials.
   attempt.
 - **Cancellation:** cancelling a run throws `CancelledError` from the call the workflow is
   waiting on. `finally` and `catch` blocks can still run `step.run` cleanup steps and call
-  `step.patched`; sleeps and new values are refused. The run then ends `cancelled`.
+  `step.patched`; sleeps, `step.receive` and new values are refused. The run then ends `cancelled`.
 
 The package has no runtime dependencies: it uses Web Crypto and `fetch` only. It's ESM only; in
 TypeScript use `moduleResolution` `bundler`, `node16` or `nodenext` (TypeScript 5.4 or later).
@@ -509,8 +532,8 @@ under its derived scheduled run ID, then trigger (idempotent by key), pause and 
 job `e2e` runs it with the same secret rule. Against a slow shared database, set
 `E2E_TIME_SCALE` (for example `3`) to stretch every wait; no check changes.
 
-Verified end to end against workflows-stack f717543: the CI job e2e ran the full suite, and
-conformance passed all 61 scenarios (protocol 1.2's message waits included), push and pull.
+Verified end to end against workflows-stack f717543: the CI job e2e ran the full suite.
+Conformance passes all 71 scenarios at workflows-stack f17c3ef, push and pull.
 
 `test/vectors` is a verbatim copy of workflows-stack's `protocol/vectors` at the commit in
 `.workflows-stack-rev`; refresh it with `scripts/sync-vectors.sh <workflows-stack checkout> [<commit>]`.

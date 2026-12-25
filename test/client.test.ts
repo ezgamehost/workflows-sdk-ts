@@ -193,3 +193,17 @@ test("cancelAll needs a label, and surfaces any other error", async () => {
   expect(seen).toEqual([])
   await expect(client.cancelAll({ labels: { a: "b" } })).rejects.toMatchObject({ status: 403, code: "access_denied" })
 })
+
+test("sendMessage posts a run's message; a retry keeps its Idempotency-Key", async () => {
+  const message = { id: "m1", name: "message", sentAt: "2026-12-24T09:00:00.123Z" }
+  const { seen, f } = recorder((n) => n === 0 ? Response.json({ error: { code: "unavailable", message: "x" } }, { status: 503 }) : Response.json(message, { status: 201 }))
+  const client = new Client({ apiKey: "k", organizationId: "o", projectId: "p", fetch: f, maxRetryDelayMs: 1 })
+  expect(await client.sendMessage("r1", "message", { stop: true }, { idempotencyKey: "slack-1" })).toEqual(message)
+  await client.sendMessage("r1", "message", undefined)
+  expect(seen.map((s) => [s.init.method, s.url.split("/projects/p")[1], JSON.parse(String(s.init.body))])).toEqual([
+    ["POST", "/runs/r1/messages", { name: "message", body: { stop: true } }],
+    ["POST", "/runs/r1/messages", { name: "message", body: { stop: true } }],
+    ["POST", "/runs/r1/messages", { name: "message", body: null }],
+  ])
+  expect(seen.slice(0, 2).map((s) => header(s.init, "Idempotency-Key"))).toEqual(["slack-1", "slack-1"])
+})

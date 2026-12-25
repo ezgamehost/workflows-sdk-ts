@@ -96,7 +96,23 @@ const waitmessage = workflow("waitmessage", async ({ input, step }) => {
   const m = await step.waitForMessage("paid", { queueId, key, timeoutSeconds: 3600 })
   return m === null ? { received: false } : { received: true, body: m.body, messageId: m.messageId }
 })
+const patched = workflow("patched", async ({ step }) =>
+  ((await step.patched("v2")) ? step.run("new", () => "new") : step.run("old", () => "old")))
+const patchedlater = workflow("patchedlater", async ({ step }) => {
+  await step.run("before", () => 1)
+  await step.sleep("nap", "2s")
+  const a = await step.patched("v2")
+  const b = await step.patched("v2")
+  return { a, b, last: await step.run("last", () => 2) }
+})
+const patchedcleanup = workflow("patchedcleanup", async ({ step }) => {
+  try { await step.sleep("wait", "1h"); return "finished" } finally { if (await step.patched("v2")) await step.run("cleanup", () => "cleaned") }
+})
+const inbox = workflow("inbox", async ({ step }) => {
+  await step.run("work", () => 1)
+  return (await step.receive("message")).map((m) => m.body)
+})
 
 // In workflows.md's order (the sync reply's order).
 export const all = [sequence, echo, race, flaky, fatal, slow, sleepy, values, dupe, big, cancellable, caught, explicitid, tuned, effect, coded, widestack, widename, dupeid,
-  approval, approvaltimeout, parent, parentcatch, fanout, racetimeout, scheduled, pulled, longstep, branches, cancelfanout, toowide, traced, waitmessage]
+  approval, approvaltimeout, parent, parentcatch, fanout, racetimeout, scheduled, pulled, longstep, branches, cancelfanout, toowide, traced, waitmessage, patched, patchedlater, patchedcleanup, inbox]

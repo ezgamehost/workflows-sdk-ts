@@ -39,14 +39,15 @@ export const DEFAULT_API_BASE = "https://workflows-api.ezghcloud.com"
 
 // run, sleep, value: phase 1. callback: creating a callback; wait: Callback.wait() (the callback's
 // own step ID); invoke: a child run; message: a wait for a queue message (protocol 1.2); patched: a
-// value step.patched decides.
-type Kind = "run" | "sleep" | "value" | "callback" | "wait" | "invoke" | "message" | "patched"
+// value step.patched decides; receive: a value the engine answers (the run's messages).
+type Kind = "run" | "sleep" | "value" | "callback" | "wait" | "invoke" | "message" | "patched" | "receive"
 interface Call {
   order: number; name: string; kind: Kind; id: Promise<string>; stepId?: string; settled: boolean; explicit?: string
   resolve(v: unknown): void; reject(e: unknown): void
   fn?: (ctx: StepRunContext) => unknown; retry?: RetryPolicy; timeoutMs?: number; untilMs?: number; produce?: () => unknown
   workflow?: string; input?: unknown; queueId?: string; key?: string
 }
+const INBOX_NAME = /^[A-Za-z0-9_.-]{1,64}$/
 const PATCH_ID = /^[A-Za-z0-9._-]{1,100}$/
 const NON_RETRIABLE_CODES = new Set(["workflows.non_retriable", "workflows.output_too_large"])
 // inChain: the first error in e's cause chain (e first, at most 8 deep) that matches.
@@ -247,6 +248,10 @@ class Execution {
         } catch (e) { return quiet(Promise.reject(e)) }
         return self.register("message", name, opts.id, { queueId: opts.queueId, key: opts.key, timeoutMs }) as never
       },
+      receive(name) {
+        if (typeof name !== "string" || !INBOX_NAME.test(name)) return quiet(Promise.reject(new TypeError(`step.receive's name matches ^[A-Za-z0-9_.-]{1,64}$; got ${JSON.stringify(name)}`)))
+        return self.register("receive", name, undefined, {}) as never
+      },
       idempotencyKey() {
         if (!self.currentKey) throw new Error("idempotencyKey() is only available inside step.run")
         return self.currentKey
@@ -396,6 +401,15 @@ class Execution {
     this.journal.set(c.stepId!, { seq: Number.MAX_SAFE_INTEGER, stepId: c.stepId!, name: c.name, kind: "message", status: "waiting", attempt: 1, queueId: c.queueId!, key: c.key! })
   }
 
+  // receive takes the run's messages, after every pending command is acknowledged. The engine records
+  // the step with them, so no command follows.
+  private async receive(c: Call): Promise<void> {
+    if (this.outbox.length > 0) await this.checkpoint(this.outbox.splice(0))
+    const messages = await this.io.receive(c.stepId!, c.name)
+    c.settled = true
+    c.resolve(messages)
+  }
+
   private planned(c: Call): PlannedStep {
     return { stepId: c.stepId!, name: c.name, retry: c.retry!, ...(c.timeoutMs ? { timeoutMs: c.timeoutMs } : {}) }
   }
@@ -436,7 +450,7 @@ class Execution {
           // oldest new call), like a callback.
           if (e && !waited.has(p.stepId!)) { waited.add(p.stepId!); suspends.push({ type: "waitForMessage", stepId: p.stepId! }) }
           break
-        // value, patched and callback calls (and new message waits) are handled when they're the oldest new call.
+        // value, patched, receive and callback calls (and new message waits) are handled when they're the oldest new call.
       }
     }
     if (busy === 0 && suspends.length === 0 && runs.length + retrying.length === 1) {
@@ -541,6 +555,10 @@ class Execution {
       }
       if (head?.kind === "message" && !this.journal.has(head.stepId!)) {
         await this.createMessageWait(head) // InvocationSuperseded, CheckpointFailed: the invocation stops
+        continue
+      }
+      if (head?.kind === "receive" && !this.journal.has(head.stepId!)) {
+        await this.receive(head) // InvocationSuperseded, CheckpointFailed: the invocation stops
         continue
       }
       const next = this.parallel && !this.cancelThrown ? this.plan(pending) : this.sequential(c)

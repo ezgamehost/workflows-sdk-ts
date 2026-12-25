@@ -28,6 +28,10 @@ export class FakeLive implements LiveIO {
   async checkpoint(cp: Checkpoint) { validateCheckpoint(cp); this.checkpoints.push(structuredClone(cp)); await this.ack() }
   async journalPage(_afterSeq: number) { const p = this.pages.shift(); if (!p) throw new Error("no page"); return p }
   async payload(id: string) { if (!this.payloads.has(id)) throw new Error("no payload " + id); return this.payloads.get(id) }
+  // Each receive: its request and how many checkpoints were acknowledged before it.
+  receives: { stepId: string; name: string; afterCheckpoints: number }[] = []
+  inbox: unknown[][] = []
+  async receive(stepId: string, name: string) { this.receives.push({ stepId, name, afterCheckpoints: this.checkpoints.length }); return this.inbox.shift() ?? [] }
   commandsOf(i: number): Command[] { return this.checkpoints[i]?.commands ?? [] }
 }
 

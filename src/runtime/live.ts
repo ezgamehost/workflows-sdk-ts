@@ -5,6 +5,8 @@ export interface LiveIO {
   checkpoint(cp: Checkpoint): Promise<void>
   journalPage(afterSeq: number): Promise<Journal>
   payload(id: string): Promise<unknown>
+  // Takes the run's unread messages of this name, recorded as step stepId: a repeat answers the same ones.
+  receive(stepId: string, name: string): Promise<unknown>
 }
 // The engine has moved on: another invocation owns the run. Stop at once.
 export class InvocationSuperseded extends Error { override name = "InvocationSuperseded" }
@@ -102,6 +104,9 @@ export function httpLive(base: string, token: string, fetchImpl: FetchLike = (u,
     },
     async journalPage(afterSeq) {
       return (await (await call(`/v1/invocations/journal?afterSeq=${afterSeq}`, { method: "GET" })).json()) as Journal
+    },
+    async receive(stepId, name) {
+      return ((await (await call("/v1/invocations/receive", { method: "POST", body: JSON.stringify({ stepId, name }) })).json()) as { messages: unknown }).messages
     },
     async payload(id) {
       return (await call(`/v1/invocations/payloads/${encodeURIComponent(id)}`, { method: "GET" })).json()
