@@ -140,3 +140,56 @@ test("devApp creates the developer's pull app, or finds it by name when it exist
       : Response.json({ apps: [{ id: "push", name: "dev-alice", kind: "push", queue: null }], nextCursor: null }) })
   await expect(wrong.devApp({ user: "alice" })).rejects.toThrow(/isn't a pull app/)
 })
+
+test("start sends labels and concurrency as given", async () => {
+  const { seen, f } = recorder(() => Response.json({ id: "r1", labels: { customer: "c1" }, concurrency: { key: "c1", limit: 2, waiting: true } }, { status: 201 }))
+  const client = new Client({ apiKey: "k", organizationId: "o", projectId: "p", fetch: f })
+  const run = await client.start("a", "w", undefined, { labels: { customer: "c1" }, concurrency: { key: "c1", limit: 2 } })
+  expect(JSON.parse(String(seen[0]!.init.body))).toEqual({ appId: "a", workflow: "w", labels: { customer: "c1" }, concurrency: { key: "c1", limit: 2 } })
+  expect([run.labels, run.concurrency?.waiting]).toEqual([{ customer: "c1" }, true])
+})
+
+test("listRuns filters by status, app, workflow and every label", async () => {
+  const { seen, f } = recorder(() => Response.json({ runs: [], nextCursor: null }))
+  const client = new Client({ apiKey: "k", organizationId: "o", projectId: "p", fetch: f })
+  await client.listRuns()
+  expect(await client.listRuns({ status: "running", appId: "wfa_1", workflow: "w", labels: { customer: "c1", url: "a:b&c" }, limit: 10, cursor: "c" })).toEqual({ runs: [], nextCursor: null })
+  expect(seen[0]!.url).toEndWith("/projects/p/runs")
+  expect([...new URL(seen[1]!.url).searchParams]).toEqual([["status", "running"], ["appId", "wfa_1"], ["workflow", "w"], ["label", "customer:c1"], ["label", "url:a:b&c"], ["cursor", "c"], ["limit", "10"]])
+  expect(() => client.listRuns({ limit: 0 })).toThrow(TypeError)
+})
+
+test("cancelAll cancels every listed run once, at most 8 at a time, until a pass finds no other", async () => {
+  const ids = Array.from({ length: 11 }, (_, i) => `r${i}`)
+  // The list lags: r0 is on both pages, a second pass still shows r1 and one new run, a third nothing new.
+  const passes = [[ids.slice(0, 10), ["r0", "r10"]], [["r1", "late"]], [["late"]]]
+  const pages = passes.flatMap((pass) => pass.map((runs, i) => ({ runs: runs.map((id) => ({ id })), nextCursor: i + 1 < pass.length ? "next" : null })))
+  const lists: string[] = []
+  const cancels: string[] = []
+  let active = 0
+  let most = 0
+  const client = new Client({ apiKey: "k", organizationId: "o", projectId: "p", fetch: async (url, init) => {
+    const u = new URL(url)
+    if (init!.method === "GET") { lists.push(u.search); return Response.json(pages.shift()) }
+    const run = u.pathname.split("/").at(-2)!
+    cancels.push(run)
+    most = Math.max(most, ++active)
+    await new Promise((r) => setTimeout(r, 1))
+    active--
+    return run === "r3" ? Response.json({ error: { code: "run_not_running", message: "ended" } }, { status: 409 }) : Response.json({ id: run, status: "cancelling" })
+  } })
+  expect(await client.cancelAll({ labels: { customer: "c1" }, appId: "a", workflow: "w" })).toBe(11)
+  expect(cancels).toEqual([...ids, "late"])
+  expect(most).toBe(8)
+  const q = "?status=running&appId=a&workflow=w&label=customer%3Ac1"
+  expect(lists).toEqual([`${q}&limit=100`, `${q}&cursor=next&limit=100`, `${q}&limit=100`, `${q}&limit=100`])
+})
+
+test("cancelAll needs a label, and surfaces any other error", async () => {
+  const { seen, f } = recorder((n) => n === 0 ? Response.json({ runs: [{ id: "r1" }], nextCursor: null }) : Response.json({ error: { code: "access_denied", message: "no" } }, { status: 403 }))
+  const client = new Client({ apiKey: "k", organizationId: "o", projectId: "p", fetch: f })
+  await expect(client.cancelAll({ labels: {} })).rejects.toThrow(TypeError)
+  await expect(client.cancelAll({} as never)).rejects.toThrow(TypeError)
+  expect(seen).toEqual([])
+  await expect(client.cancelAll({ labels: { a: "b" } })).rejects.toMatchObject({ status: 403, code: "access_denied" })
+})

@@ -16,6 +16,19 @@ export interface Run {
   error: WireError | null; causeStepId: string | null
   steps: RunStep[]
   createdAt: string; updatedAt: string; endedAt: string | null
+  labels?: Record<string, string>
+  // waiting: the run has work but no slot of its key yet.
+  concurrency?: (RunConcurrency & { waiting: boolean }) | null
+}
+// key: ^[A-Za-z0-9._:-]{1,128}$. limit: how many of the app's runs with this key work at once (1–1,000).
+export interface RunConcurrency { key: string; limit: number }
+// A run in a list (about a second behind): no steps, and only its error's code and name.
+export interface RunSummary {
+  id: string; runKey: string | null; appId: string; workflow: string; status: RunStatus; attempt: number
+  createdAt: string; updatedAt: string; endedAt: string | null
+  scheduleId: string | null; scheduledTime: string | null; parentRunId: string | null
+  error: { code: string; name: string } | null
+  labels?: Record<string, string>
 }
 export interface RunEvent {
   id: string; at: string; type: string; stepId: string | null; invocationId: string | null; deployment: string | null; detail: unknown
@@ -249,13 +262,54 @@ export class Client {
   // Runs
   // start a run: 201 for a new run. With runKey, starting again with the same workflow and input
   // returns the same run, and different input is a 409 run_key_conflict.
-  start(appId: string, workflow: string, input?: unknown, opts: { runKey?: string; idempotencyKey?: string } = {}): Promise<Run> {
-    return this.call("POST", "/runs", { appId, workflow, ...(input !== undefined ? { input } : {}), ...(opts.runKey ? { runKey: opts.runKey } : {}) }, opts.idempotencyKey)
+  // labels: at most 10; keys ^[A-Za-z0-9_.-]{1,64}$, values 1–256 bytes. Not for secrets.
+  start(appId: string, workflow: string, input?: unknown, opts: { runKey?: string; labels?: Record<string, string>; concurrency?: RunConcurrency; idempotencyKey?: string } = {}): Promise<Run> {
+    return this.call("POST", "/runs", { appId, workflow, ...(input !== undefined ? { input } : {}), ...(opts.runKey ? { runKey: opts.runKey } : {}),
+      ...(opts.labels ? { labels: opts.labels } : {}), ...(opts.concurrency ? { concurrency: opts.concurrency } : {}) }, opts.idempotencyKey)
   }
   get(runId: string): Promise<Run> { return this.call("GET", `/runs/${id(runId)}`) }
+  // listRuns: the project's runs, newest first, about a second behind. A run matches every label given.
+  listRuns(opts: { status?: RunStatus; appId?: string; workflow?: string; labels?: Record<string, string>; limit?: number; cursor?: string } = {}): Promise<{ runs: RunSummary[]; nextCursor: string | null }> {
+    checkLimit(opts.limit)
+    const q = new URLSearchParams()
+    if (opts.status) q.set("status", opts.status)
+    if (opts.appId) q.set("appId", opts.appId)
+    if (opts.workflow) q.set("workflow", opts.workflow)
+    for (const [k, v] of Object.entries(opts.labels ?? {})) q.append("label", `${k}:${v}`)
+    if (opts.cursor) q.set("cursor", opts.cursor)
+    if (opts.limit !== undefined) q.set("limit", String(opts.limit))
+    const qs = q.toString()
+    return this.call("GET", `/runs${qs ? `?${qs}` : ""}`)
+  }
   // cancel: the run is cancelling; its code gets gracePeriodSeconds (0–3600, default 300) to clean up.
   cancel(runId: string, opts: { gracePeriodSeconds?: number } = {}): Promise<Run> {
     return this.call("POST", `/runs/${id(runId)}/cancel`, opts.gracePeriodSeconds === undefined ? {} : { gracePeriodSeconds: opts.gracePeriodSeconds })
+  }
+  // cancelAll cancels the running runs that have every given label (at least one), 8 at a time, and
+  // returns how many it cancelled. It lists again until it finds no other run; the list is about a
+  // second behind, so a run started during the call can be missed.
+  async cancelAll(opts: { labels: Record<string, string>; appId?: string; workflow?: string }): Promise<number> {
+    if (Object.keys(opts.labels ?? {}).length === 0) throw new TypeError("cancelAll needs at least one label")
+    const { labels, appId, workflow } = opts
+    const seen = new Set<string>()
+    let cancelled = 0
+    for (let before = -1; before < seen.size;) {
+      before = seen.size
+      let cursor: string | undefined
+      do {
+        const page = await this.listRuns({ status: "running", labels, limit: 100, ...(appId ? { appId } : {}), ...(workflow ? { workflow } : {}), ...(cursor ? { cursor } : {}) })
+        const found = page.runs.map((r) => r.id).filter((runId) => !seen.has(runId))
+        for (let i = 0; i < found.length; i += 8)
+          await Promise.all(found.slice(i, i + 8).map(async (runId) => {
+            seen.add(runId)
+            try { await this.cancel(runId); cancelled++ } catch (e) {
+              if (!(e instanceof WorkflowsApiError && e.code === "run_not_running")) throw e // it ended meanwhile
+            }
+          }))
+        cursor = page.nextCursor ?? undefined
+      } while (cursor)
+    }
+    return cancelled
   }
   // retry a failed run from its failed step; completed steps aren't run again.
   retry(runId: string): Promise<Run> { return this.call("POST", `/runs/${id(runId)}/retry`, {}) }

@@ -65,6 +65,42 @@ const output = await client.output(run.id) // once completed
 await client.cancel(run.id)                // or client.retry(run.id) after a failure
 ```
 
+## Labels
+
+Label a run when you start it, then list or cancel runs by label:
+
+```ts
+await client.start(appId, "investigate", { alertId }, { labels: { customer: "acme", severity: "high" } })
+
+const { runs, nextCursor } = await client.listRuns({ status: "running", labels: { customer: "acme" } })
+const cancelled = await client.cancelAll({ labels: { customer: "acme" } })
+```
+
+A run has at most 10 labels: keys match `^[A-Za-z0-9_.-]{1,64}$`, values are 1–256 bytes without
+control characters. They can't change later, and child workflows inherit them. Anyone who may list
+runs sees them, so don't put secrets in them.
+
+`listRuns({ status?, appId?, workflow?, labels?, limit?, cursor? })` answers the newest runs first
+(at most 100 a page), and a run matches when it has every label given. `cancelAll({ labels, appId?,
+workflow? })` needs at least one label. It cancels every matching running run and returns how many
+it cancelled. The list is about a second behind, so `cancelAll` can miss a run started while it works.
+
+## Limiting concurrency
+
+Give runs a concurrency `key` and a `limit` (1–1,000), and at most that many of the app's runs with
+the key work at once. The others wait their turn, without holding up runs of other keys:
+
+```ts
+const run = await client.start(appId, "investigate", { alertId }, { concurrency: { key: "customer:acme", limit: 5 } })
+run.concurrency // { key: "customer:acme", limit: 5, waiting: false }
+```
+
+A run counts while it has steps to run, however many run in parallel. While it sleeps, or waits for
+a callback, a message, a child workflow or a retry, it doesn't. A waiting run's `status` is
+`running` and its `concurrency.waiting` is `true`. Child workflows inherit the key and the limit.
+The limit in force is the latest started run's; lowering it stops nothing that's already working.
+Keys match `^[A-Za-z0-9._:-]{1,128}$`.
+
 ## Parallel steps
 
 Steps started together run in parallel: `Promise.all` and `Promise.race` over `step.run` calls
@@ -344,7 +380,7 @@ followed: a 3xx is a `WorkflowsApiError` with code `redirect`.
 
 | Methods | Credential |
 | --- | --- |
-| `start`, `get`, `cancel`, `retry`, `output`, `input`, `stepOutput`, `events` | an EZGH API key with the `workflows.runs.*` actions it uses, or an EZGH SSO token with the `workflows:runs` scope |
+| `start`, `get`, `listRuns`, `cancel`, `cancelAll`, `retry`, `output`, `input`, `stepOutput`, `events` | an EZGH API key with the `workflows.runs.*` actions it uses, or an EZGH SSO token with the `workflows:runs` scope |
 | `completeCallback` | `workflows.callbacks.complete`, which the `workflows:runs` scope includes |
 | `createApp`, `getApp`, `sync`, `rotateSecret` | an EZGH API key with the `workflows.apps.*` actions it uses |
 | `createSchedule`, `getSchedule`, `listSchedules`, `updateSchedule`, `pauseSchedule`, `resumeSchedule`, `deleteSchedule`, `triggerSchedule` | an EZGH API key with the `workflows.schedules.*` actions it uses (create, update of the workflow, resume and trigger also need `workflows.runs.start` on the workflow) |
