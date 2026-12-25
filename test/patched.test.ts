@@ -66,10 +66,28 @@ describe("step.patched", () => {
     expect(names(sent(waiting, res))).toEqual(["valueRecorded patched:v2", "stepStarted cleanup", "stepCompleted cleanup", "runFailed"])
   })
 
-  test("a step invocation never decides it", async () => {
+  test("another patch's record, its call deleted since, doesn't mean the old path", async () => {
     const live = new FakeLive()
-    const out = await execute(v12([await entry("old", 0, 1, { status: "running", attempt: 0 })], { kind: "step", targetStepId: await sid("old") }), patched, live)
-    expect([live.checkpoints, out]).toEqual([[], []])
+    await execute(v12([await entry("patched:v1", 0, 1, { stepId: "patched:v1", kind: "value", output: true })]), patched, live)
+    expect(live.commandsOf(0)[0]).toEqual(recorded(true))
+  })
+
+  test("a step invocation answers it without recording it, and runs the target older code planned", async () => {
+    const wf = workflow("w", async ({ step }) => {
+      if (await step.patched("v2")) return step.run("new", () => "new")
+      return Promise.all([step.run("p0", () => 0), step.run("p1", () => 1)])
+    })
+    const planned = { status: "running", attempt: 0 } as const
+    const live = new FakeLive()
+    const out = await execute(v12([await entry("p0", 0, 1, planned), await entry("p1", 0, 2, planned)], { kind: "step", targetStepId: await sid("p1") }), wf, live)
+    expect(names(sent(live, out))).toEqual(["stepStarted p1", "stepCompleted p1"])
+  })
+
+  test("a step invocation whose target is already pending runs it first", async () => {
+    const wf = workflow("w", async ({ step }) => Promise.race([step.run("work", () => 1), step.patched("v2")]))
+    const live = new FakeLive()
+    const out = await execute(v12([await entry("work", 0, 1, { status: "running", attempt: 0 })], { kind: "step", targetStepId: await sid("work") }), wf, live)
+    expect(names(sent(live, out))).toEqual(["stepStarted work", "stepCompleted work"])
   })
 
   test("a bad id is an argument error", async () => {

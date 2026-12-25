@@ -328,10 +328,11 @@ class Execution {
   }
 
   // onNewPath decides step.patched once replay has settled every recorded outcome: a journal entry no
-  // call has claimed means the run went past this point on older code.
+  // call has claimed means the run went past this point on older code. Another patch's record doesn't
+  // count: its call may have been deleted since.
   private async onNewPath(): Promise<boolean> {
     const claimed = new Set(await Promise.all(this.calls.map((c) => c.id)))
-    return [...this.journal.keys()].every((stepId) => claimed.has(stepId))
+    return [...this.journal.keys()].every((stepId) => claimed.has(stepId) || stepId.startsWith("patched:"))
   }
 
   private async runStep(c: Call, attempt: number): Promise<Command | undefined> {
@@ -475,8 +476,7 @@ class Execution {
 
   // stepInvocation runs exactly the target step, at its journal attempt + 1, and ends. It never
   // records values, plans or suspends.
-  private async stepInvocation(pending: Call[]): Promise<Command[]> {
-    const target = pending.find((c) => c.kind === "run" && c.stepId === this.inv.targetStepId)
+  private async stepInvocation(target: Call | undefined): Promise<Command[]> {
     if (!target || !this.timeLeftOk()) return this.end([])
     const entry = this.journal.get(target.stepId!)
     const failed = await this.runStep(target, (entry?.attempt ?? 0) + 1)
@@ -524,7 +524,17 @@ class Execution {
       // The run is cancelling (a pull heartbeat said so): start nothing new and end; the next
       // invocation carries the cancel, so the workflow's cleanup runs there.
       if (this.opts.cancelSignal?.aborted) return this.end([])
-      if (this.inv.kind === "step") return this.stepInvocation(pending)
+      if (this.inv.kind === "step") {
+        const target = pending.find((p) => p.kind === "run" && p.stepId === this.inv.targetStepId)
+        const guard = target ? undefined : pending.find((p) => p.kind === "patched")
+        if (!guard) return this.stepInvocation(target)
+        // Older code planned the target behind an undecided step.patched: answer it, unrecorded, or
+        // the target would never run. The orchestration records the answer.
+        const value = await this.onNewPath()
+        guard.settled = true
+        guard.resolve(value)
+        continue
+      }
       // step.patched still answers while cancelling: the cancel goes to the first other call.
       const c0 = this.inv.cancel && !this.cancelThrown ? pending.find((p) => p.kind !== "patched") : undefined
       if (c0) { this.cancelThrown = true; c0.settled = true; c0.reject(new CancelledError("The run was cancelled")); continue }
