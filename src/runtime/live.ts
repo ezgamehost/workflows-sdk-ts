@@ -56,14 +56,15 @@ function retryAfterMs(res: Response): number | undefined {
 }
 
 // httpLive talks to workflows-live (plan D2, D25) with Authorization: Bearer <invocation token>.
-// 409 means superseded; 429, 5xx and network errors are retried; anything else non-2xx fails
+// 409 means superseded; 429, 5xx, network errors and unreadable answers are retried; anything else non-2xx fails
 // the invocation (CheckpointFailed).
 export function httpLive(base: string, token: string, fetchImpl: FetchLike = (u, i) => fetch(u, i), opts: LiveOptions = {}): LiveIO {
   const root = base.replace(/\/+$/, "")
   const now = opts.now ?? Date.now
   const reserve = opts.reserveMs ?? 0
   const firstDelay = opts.retryDelayMs ?? 200
-  async function call(path: string, init: RequestInit): Promise<Response> {
+  // read takes a 2xx answer's body: what it throws is retried, unless it's a CheckpointFailed.
+  async function call<T>(path: string, init: RequestInit, read: (res: Response) => Promise<T>): Promise<T> {
     const headers: Record<string, string> = { Authorization: `Bearer ${token}` }
     if (init.body !== undefined) headers["Content-Type"] = "application/json"
     const what = path.split("?")[0]
@@ -81,8 +82,13 @@ export function httpLive(base: string, token: string, fetchImpl: FetchLike = (u,
         last = e instanceof Error ? e.name : "network error"
         payloadDown = false
       }
-      if (res) {
-        if (res.ok) return res
+      if (res?.ok) {
+        try { return await read(res) } catch (e) {
+          if (e instanceof CheckpointFailed) throw e
+          last = "an unreadable answer"
+          payloadDown = false
+        }
+      } else if (res) {
         const code = res.status === 503 ? await errorCode(res) : (await res.body?.cancel().catch(() => {}), undefined)
         if (res.status === 409) throw new InvocationSuperseded("The engine superseded this invocation")
         if (res.status !== 429 && res.status < 500) throw new CheckpointFailed(`workflows-live answered ${res.status} for ${what}`)
@@ -99,17 +105,20 @@ export function httpLive(base: string, token: string, fetchImpl: FetchLike = (u,
   }
   return {
     async checkpoint(cp) {
-      const res = await call("/v1/invocations/checkpoint", { method: "POST", body: JSON.stringify(cp) })
-      await res.body?.cancel().catch(() => {})
+      await call("/v1/invocations/checkpoint", { method: "POST", body: JSON.stringify(cp) }, async (res) => { await res.body?.cancel().catch(() => {}) })
     },
     async journalPage(afterSeq) {
-      return (await (await call(`/v1/invocations/journal?afterSeq=${afterSeq}`, { method: "GET" })).json()) as Journal
+      return call(`/v1/invocations/journal?afterSeq=${afterSeq}`, { method: "GET" }, (res) => res.json() as Promise<Journal>)
     },
     async receive(stepId, name) {
-      return ((await (await call("/v1/invocations/receive", { method: "POST", body: JSON.stringify({ stepId, name }) })).json()) as { messages: unknown }).messages
+      return call("/v1/invocations/receive", { method: "POST", body: JSON.stringify({ stepId, name }) }, async (res) => {
+        const messages = ((await res.json()) as { messages?: unknown } | null)?.messages
+        if (!Array.isArray(messages)) throw new CheckpointFailed("workflows-live answered /v1/invocations/receive without messages")
+        return messages
+      })
     },
     async payload(id) {
-      return (await call(`/v1/invocations/payloads/${encodeURIComponent(id)}`, { method: "GET" })).json()
+      return call(`/v1/invocations/payloads/${encodeURIComponent(id)}`, { method: "GET" }, (res) => res.json())
     },
   }
 }

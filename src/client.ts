@@ -96,6 +96,7 @@ export interface ClientOptions {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const id = encodeURIComponent
 const DEFAULT_TIMEOUT_MS = 30_000
+const LABEL_KEY = /^[A-Za-z0-9_.-]{1,64}$/
 
 // What an answer to a request that returns a secret (createApp, rotateSecret) can't be resent on:
 // the request may have taken effect, and its replay returns no secret.
@@ -164,10 +165,10 @@ export class Client {
   private call<T>(method: string, path: string, body?: unknown, idempotencyKey?: string, returnsSecret = false, extraHeaders: Record<string, string> = {}): Promise<T> {
     if (idempotencyKey !== undefined && (typeof idempotencyKey !== "string" || idempotencyKey === ""))
       throw new TypeError("An idempotencyKey is a non-empty string")
-    return this.send<T>(method, path, body, idempotencyKey, returnsSecret, extraHeaders)
+    return this.request<T>(method, path, body, idempotencyKey, returnsSecret, extraHeaders)
   }
 
-  private async send<T>(method: string, path: string, body: unknown, idempotencyKey: string | undefined, returnsSecret: boolean, extraHeaders: Record<string, string>): Promise<T> {
+  private async request<T>(method: string, path: string, body: unknown, idempotencyKey: string | undefined, returnsSecret: boolean, extraHeaders: Record<string, string>): Promise<T> {
     const headers: Record<string, string> = { Accept: "application/json", ...extraHeaders }
     if (body !== undefined) headers["Content-Type"] = "application/json"
     if (method !== "GET") headers["Idempotency-Key"] = idempotencyKey ?? crypto.randomUUID()
@@ -275,7 +276,11 @@ export class Client {
     if (opts.status) q.set("status", opts.status)
     if (opts.appId) q.set("appId", opts.appId)
     if (opts.workflow) q.set("workflow", opts.workflow)
-    for (const [k, v] of Object.entries(opts.labels ?? {})) q.append("label", `${k}:${v}`)
+    for (const [k, v] of Object.entries(opts.labels ?? {})) {
+      // The filter's key ends at its first ":", so "a:b" would match other runs.
+      if (!LABEL_KEY.test(k)) throw new TypeError(`A label key matches ^[A-Za-z0-9_.-]{1,64}$; got ${JSON.stringify(k)}`)
+      q.append("label", `${k}:${v}`)
+    }
     if (opts.cursor) q.set("cursor", opts.cursor)
     if (opts.limit !== undefined) q.set("limit", String(opts.limit))
     const qs = q.toString()
@@ -311,10 +316,10 @@ export class Client {
     }
     return cancelled
   }
-  // sendMessage sends a running run a message, which its code takes with step.receive(name). name:
+  // send sends a running run a message, which its code takes with step.receive(name). name:
   // ^[A-Za-z0-9_.-]{1,64}$. body: JSON, at most 32 KiB. With an idempotencyKey, sending again is the
   // same message. 409 run_not_running once the run is cancelling or over, inbox_full at 100 unread.
-  sendMessage(runId: string, name: string, body: unknown, opts: { idempotencyKey?: string } = {}): Promise<{ id: string; name: string; sentAt: string }> {
+  send(runId: string, name: string, body: unknown, opts: { idempotencyKey?: string } = {}): Promise<{ id: string; name: string; sentAt: string }> {
     return this.call("POST", `/runs/${id(runId)}/messages`, { name, body: body === undefined ? null : body }, opts.idempotencyKey)
   }
   // retry a failed run from its failed step; completed steps aren't run again.

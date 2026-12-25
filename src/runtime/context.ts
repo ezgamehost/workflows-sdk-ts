@@ -37,7 +37,7 @@ export interface ReceivedMessage {
 // queueId: the queue's ID (a UUID, not its que_ slug). key: the correlation attribute's value the
 // wait waits for (^[A-Za-z0-9_.:-]{1,256}$). timeoutSeconds: 1 to 2,592,000 (30 days).
 export interface WaitForMessageOptions { queueId: string; key: string; timeoutSeconds: number; id?: string }
-// A message sent to the run (Client.sendMessage): what step.receive resolves with.
+// A message sent to the run (Client.send): what step.receive resolves with.
 export interface InboxMessage<T = unknown> { id: string; body: T; sentAt: string }
 export interface StepRunContext { signal: AbortSignal; attempt: number; idempotencyKey: string }
 export interface Step {
@@ -71,7 +71,7 @@ export interface Step {
   // resume mode delivers each message whose correlation attribute equals key to every run waiting
   // on (queueId, key). Resolves with the message, or null once timeoutSeconds pass without one.
   waitForMessage(name: string, opts: WaitForMessageOptions): Promise<ReceivedMessage | null>
-  // Takes the run's unread messages of this name (Client.sendMessage), oldest first, at once: [] when
+  // Takes the run's unread messages of this name (Client.send), oldest first, at once: [] when
   // there are none, and at most 1 MiB, the rest staying unread. Recorded, so replays return the same
   // ones. name matches ^[A-Za-z0-9_.-]{1,64}$.
   receive<T = unknown>(name: string): Promise<InboxMessage<T>[]>

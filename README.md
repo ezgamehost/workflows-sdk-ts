@@ -271,7 +271,7 @@ the run with `NonRetriableError`.
 
 ## Sending messages to a run
 
-`client.sendMessage(runId, name, body)` sends a running run a message, and the workflow picks up
+`client.send(runId, name, body)` sends a running run a message, and the workflow picks up
 what has arrived with `step.receive(name)`, say between the steps of a long investigation:
 
 ```ts
@@ -279,7 +279,7 @@ what has arrived with `step.receive(name)`, say between the steps of a long inve
 for (const { body } of await step.receive<{ text: string }>("instructions")) notes.push(body.text)
 
 // anywhere else
-await client.sendMessage(run.id, "instructions", { text: "Look at the last deploy" }, { idempotencyKey: slackEventId })
+await client.send(run.id, "instructions", { text: "Look at the last deploy" }, { idempotencyKey: slackEventId })
 ```
 
 - **`step.receive(name)`** returns at once with the unread messages of that name, oldest first, as
@@ -307,8 +307,9 @@ if (await step.patched("fraud-check")) {
 ```
 
 The answer is recorded, so a run keeps its path across replays and later deploys, and asking again
-with the same `id` (`^[A-Za-z0-9._-]{1,100}$`) gives the same answer. Keep the old branch until no
-run started before the deploy is open, then delete it together with the `patched` call.
+with the same `id` (`^[A-Za-z0-9._-]{1,100}$`) gives the same answer. Delete the
+old branch, together with the `patched` call, only once no run is open that started before the
+deploy, or that failed and was retried since.
 
 ## Tracing
 
@@ -403,7 +404,7 @@ followed: a 3xx is a `WorkflowsApiError` with code `redirect`.
 
 | Methods | Credential |
 | --- | --- |
-| `start`, `get`, `listRuns`, `cancel`, `cancelAll`, `sendMessage`, `retry`, `output`, `input`, `stepOutput`, `events` | an EZGH API key with the `workflows.runs.*` actions it uses, or an EZGH SSO token with the `workflows:runs` scope |
+| `start`, `get`, `listRuns`, `cancel`, `cancelAll`, `send`, `retry`, `output`, `input`, `stepOutput`, `events` | an EZGH API key with the `workflows.runs.*` actions it uses, or an EZGH SSO token with the `workflows:runs` scope |
 | `completeCallback` | `workflows.callbacks.complete`, which the `workflows:runs` scope includes |
 | `createApp`, `getApp`, `sync`, `rotateSecret` | an EZGH API key with the `workflows.apps.*` actions it uses |
 | `createSchedule`, `getSchedule`, `listSchedules`, `updateSchedule`, `pauseSchedule`, `resumeSchedule`, `deleteSchedule`, `triggerSchedule` | an EZGH API key with the `workflows.schedules.*` actions it uses (create, update of the workflow, resume and trigger also need `workflows.runs.start` on the workflow) |

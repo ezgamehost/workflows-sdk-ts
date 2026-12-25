@@ -194,16 +194,26 @@ test("cancelAll needs a label, and surfaces any other error", async () => {
   await expect(client.cancelAll({ labels: { a: "b" } })).rejects.toMatchObject({ status: 403, code: "access_denied" })
 })
 
-test("sendMessage posts a run's message; a retry keeps its Idempotency-Key", async () => {
+test("send posts a run's message; a retry keeps its Idempotency-Key", async () => {
   const message = { id: "m1", name: "message", sentAt: "2026-12-24T09:00:00.123Z" }
   const { seen, f } = recorder((n) => n === 0 ? Response.json({ error: { code: "unavailable", message: "x" } }, { status: 503 }) : Response.json(message, { status: 201 }))
   const client = new Client({ apiKey: "k", organizationId: "o", projectId: "p", fetch: f, maxRetryDelayMs: 1 })
-  expect(await client.sendMessage("r1", "message", { stop: true }, { idempotencyKey: "slack-1" })).toEqual(message)
-  await client.sendMessage("r1", "message", undefined)
+  expect(await client.send("r1", "message", { stop: true }, { idempotencyKey: "slack-1" })).toEqual(message)
+  await client.send("r1", "message", undefined)
   expect(seen.map((s) => [s.init.method, s.url.split("/projects/p")[1], JSON.parse(String(s.init.body))])).toEqual([
     ["POST", "/runs/r1/messages", { name: "message", body: { stop: true } }],
     ["POST", "/runs/r1/messages", { name: "message", body: { stop: true } }],
     ["POST", "/runs/r1/messages", { name: "message", body: null }],
   ])
   expect(seen.slice(0, 2).map((s) => header(s.init, "Idempotency-Key"))).toEqual(["slack-1", "slack-1"])
+})
+
+test("a label key the server would split elsewhere is refused before any request", async () => {
+  const { seen, f } = recorder(() => Response.json({ runs: [], nextCursor: null }))
+  const client = new Client({ apiKey: "k", organizationId: "o", projectId: "p", fetch: f })
+  for (const key of ["a:b", "", "a b", "x".repeat(65)]) {
+    expect(() => client.listRuns({ labels: { [key]: "c" } })).toThrow(TypeError)
+    await expect(client.cancelAll({ labels: { ok: "1", [key]: "c" } })).rejects.toThrow(TypeError)
+  }
+  expect(seen).toEqual([])
 })

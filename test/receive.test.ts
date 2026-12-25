@@ -64,4 +64,17 @@ describe("step.receive", () => {
     await expect(answering(409)).rejects.toBeInstanceOf(InvocationSuperseded)
     await expect(answering(400)).rejects.toBeInstanceOf(CheckpointFailed)
   })
+
+  test("httpLive: a cut-off answer is resent; one without messages fails the invocation at once", async () => {
+    const receiving = async (...bodies: string[]) => {
+      let calls = 0
+      const io = httpLive("https://l", "t", async () => new Response(bodies[Math.min(calls++, bodies.length - 1)]), { retryDelayMs: 0 })
+      const got = await io.receive("s1", "message").catch((e) => e)
+      return [got instanceof CheckpointFailed ? got.code : got, calls]
+    }
+    const good = JSON.stringify({ messages: MSGS })
+    expect(await receiving(good.slice(0, 20), good)).toEqual([MSGS, 2])
+    expect(await receiving("<html>")).toEqual(["checkpoint_failed", 4])
+    for (const body of ["{}", '{"messages":null}', "null"]) expect([body, await receiving(body)]).toEqual([body, ["checkpoint_failed", 1]])
+  })
 })
