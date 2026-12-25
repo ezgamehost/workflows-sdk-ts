@@ -38,14 +38,16 @@ export const MIN_CALLBACK_TIMEOUT_MS = 1_000
 export const DEFAULT_API_BASE = "https://workflows-api.ezghcloud.com"
 
 // run, sleep, value: phase 1. callback: creating a callback; wait: Callback.wait() (the callback's
-// own step ID); invoke: a child run; message: a wait for a queue message (protocol 1.2).
-type Kind = "run" | "sleep" | "value" | "callback" | "wait" | "invoke" | "message"
+// own step ID); invoke: a child run; message: a wait for a queue message (protocol 1.2); patched: a
+// value step.patched decides.
+type Kind = "run" | "sleep" | "value" | "callback" | "wait" | "invoke" | "message" | "patched"
 interface Call {
   order: number; name: string; kind: Kind; id: Promise<string>; stepId?: string; settled: boolean; explicit?: string
   resolve(v: unknown): void; reject(e: unknown): void
   fn?: (ctx: StepRunContext) => unknown; retry?: RetryPolicy; timeoutMs?: number; untilMs?: number; produce?: () => unknown
   workflow?: string; input?: unknown; queueId?: string; key?: string
 }
+const PATCH_ID = /^[A-Za-z0-9._-]{1,100}$/
 const NON_RETRIABLE_CODES = new Set(["workflows.non_retriable", "workflows.output_too_large"])
 // inChain: the first error in e's cause chain (e first, at most 8 deep) that matches.
 function inChain(e: unknown, match: (x: object) => boolean): object | undefined {
@@ -95,6 +97,7 @@ class Execution {
   private finished?: { ok: true; output: unknown } | { ok: false; error: unknown }
   private stepOfError = new WeakMap<object, string>()
   private explicitIds = new Set<string>()
+  private patches = new Map<string, Promise<boolean>>()
   private currentKey?: string
   private wake?: () => void
   private readonly started: number
@@ -187,6 +190,12 @@ class Execution {
       },
       uuid(name) {
         return quiet(self.register("value", name, undefined, { produce: () => crypto.randomUUID() }) as Promise<string>)
+      },
+      patched(id) {
+        if (typeof id !== "string" || !PATCH_ID.test(id)) return quiet(Promise.reject(new TypeError(`step.patched's id matches ^[A-Za-z0-9._-]{1,100}$; got ${JSON.stringify(id)}`)))
+        let answer = self.patches.get(id)
+        if (!answer) self.patches.set(id, answer = self.register("patched", `patched:${id}`, `patched:${id}`, {}) as Promise<boolean>)
+        return answer
       },
       createCallback(name, opts = {}) {
         const timeoutMs = opts?.timeoutMs ?? DEFAULT_CALLBACK_TIMEOUT_MS
@@ -313,6 +322,13 @@ class Execution {
     c.reject(err)
   }
 
+  // onNewPath decides step.patched once replay has settled every recorded outcome: a journal entry no
+  // call has claimed means the run went past this point on older code.
+  private async onNewPath(): Promise<boolean> {
+    const claimed = new Set(await Promise.all(this.calls.map((c) => c.id)))
+    return [...this.journal.keys()].every((stepId) => claimed.has(stepId))
+  }
+
   private async runStep(c: Call, attempt: number): Promise<Command | undefined> {
     const sid = c.stepId!
     await this.checkpoint([...this.outbox.splice(0), { type: "stepStarted", stepId: sid, name: c.name, attempt, retry: c.retry!, ...(c.timeoutMs ? { timeoutMs: c.timeoutMs } : {}) }])
@@ -420,7 +436,7 @@ class Execution {
           // oldest new call), like a callback.
           if (e && !waited.has(p.stepId!)) { waited.add(p.stepId!); suspends.push({ type: "waitForMessage", stepId: p.stepId! }) }
           break
-        // value and callback calls (and new message waits) are handled when they're the oldest new call.
+        // value, patched and callback calls (and new message waits) are handled when they're the oldest new call.
       }
     }
     if (busy === 0 && suspends.length === 0 && runs.length + retrying.length === 1) {
@@ -495,9 +511,11 @@ class Execution {
       // invocation carries the cancel, so the workflow's cleanup runs there.
       if (this.opts.cancelSignal?.aborted) return this.end([])
       if (this.inv.kind === "step") return this.stepInvocation(pending)
-      if (this.inv.cancel && !this.cancelThrown) { const c0 = pending[0]!; this.cancelThrown = true; c0.settled = true; c0.reject(new CancelledError("The run was cancelled")); continue }
+      // step.patched still answers while cancelling: the cancel goes to the first other call.
+      const c0 = this.inv.cancel && !this.cancelThrown ? pending.find((p) => p.kind !== "patched") : undefined
+      if (c0) { this.cancelThrown = true; c0.settled = true; c0.reject(new CancelledError("The run was cancelled")); continue }
       if (this.cancelThrown) {
-        const refused = pending.find((p) => p.kind !== "run")
+        const refused = pending.find((p) => p.kind !== "run" && p.kind !== "patched")
         if (refused) { refused.settled = true; refused.reject(new CancelledError("The run is cancelling: only step.run cleanup steps can run")); continue }
       }
       // While cancelling, a cleanup step doesn't wait behind steps the engine already owns (an
@@ -507,8 +525,8 @@ class Execution {
       // The deciding call: at 1.1 the oldest call with no journal entry (D2-19; calls the engine
       // owns don't hold values back), at 1.0 and while cancelling the oldest pending call (phase 1).
       const head = this.parallel && !this.cancelThrown ? pending.find((p) => !this.journal.has(p.stepId!)) : c
-      if (head?.kind === "value" && !(this.journal.has(head.stepId!))) {
-        const value = encodeValue(head.produce!())
+      if ((head?.kind === "value" || head?.kind === "patched") && !(this.journal.has(head.stepId!))) {
+        const value = head.kind === "patched" ? await this.onNewPath() : encodeValue(head.produce!())
         this.outbox.push({ type: "valueRecorded", stepId: head.stepId!, name: head.name, value })
         head.settled = true
         head.resolve(value)

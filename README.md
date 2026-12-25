@@ -233,6 +233,24 @@ Parallel steps, callbacks and child workflows need a workflows-stack serving pro
 invocation at protocol 1.0 runs steps one after another, and `createCallback` and `invoke` fail
 the run with `NonRetriableError`.
 
+## Changing a workflow's code
+
+A run replays through your latest code, so adding, removing or reordering steps can break runs
+already past that point. Guard the change with `step.patched(id)`: it answers `true` in a run that
+reaches it for the first time, and `false` in one that already went past it on the older code.
+
+```ts
+if (await step.patched("fraud-check")) {
+  await step.run("score", () => fraud.score(input.orderId))
+} else {
+  await step.run("review", () => fraud.review(input.orderId)) // what the older code did here
+}
+```
+
+The answer is recorded, so a run keeps its path across replays and later deploys, and asking again
+with the same `id` (`^[A-Za-z0-9._-]{1,100}$`) gives the same answer. Keep the old branch until no
+run started before the deploy is open, then delete it together with the `patched` call.
+
 ## Tracing
 
 While the project's Workflows observability setting is on, EZGH sends each invocation a W3C
@@ -422,8 +440,8 @@ fall-back to the node's instance credentials.
   output (its payload store is down), the invocation is retried later without using a step
   attempt.
 - **Cancellation:** cancelling a run throws `CancelledError` from the call the workflow is
-  waiting on. `finally` and `catch` blocks can still run `step.run` cleanup steps; sleeps and
-  new values are refused. The run then ends `cancelled`.
+  waiting on. `finally` and `catch` blocks can still run `step.run` cleanup steps and call
+  `step.patched`; sleeps and new values are refused. The run then ends `cancelled`.
 
 The package has no runtime dependencies: it uses Web Crypto and `fetch` only. It's ESM only; in
 TypeScript use `moduleResolution` `bundler`, `node16` or `nodenext` (TypeScript 5.4 or later).

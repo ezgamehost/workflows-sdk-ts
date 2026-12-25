@@ -49,6 +49,10 @@ export interface Step {
   // Recorded values: the same on every replay.
   now(name: string): Promise<Date>
   uuid(name: string): Promise<string>
+  // Guards a change to a workflow's code: true in a run that reaches this point for the first time,
+  // false in one that already went past it on older code. The answer is recorded, so a run keeps it;
+  // the same id anywhere in the run is the same answer. id matches ^[A-Za-z0-9._-]{1,100}$.
+  patched(id: string): Promise<boolean>
   // A callback (protocol 1.1): the token is created and recorded before url is visible; wait()
   // suspends until it's completed (POST url, or Client.completeCallback) or timeoutMs passes.
   createCallback<T = unknown>(name: string, opts?: CreateCallbackOptions): Promise<Callback<T>>
